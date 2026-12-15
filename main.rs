@@ -24,6 +24,7 @@ const LAVA_INPUT: &str = "input-day7.txt";
 const WORD_PASS_INPUT: &str = "input-day8.txt";
 const PARLOR_INPUT: &str = "input-day9.txt";
 const ICY_EXPANSE_INPUT: &str = "input-day10.txt";
+const WAREHOUSE_INPUT: &str = "input-day11.txt";
 const MOST_COMMON_COUNT: usize = 3;
 const LEAST_COMMON_COUNT: usize = 3;
 const MICROWAVE_PRESSES: usize = 3;
@@ -53,6 +54,8 @@ const OPTIONS: &[(&str, &str, Solver)] = &[
     ("Day 9 - Peaceful Parlor, Trace Print Time (Single Circuit)", PARLOR_INPUT, |input| parlor_traces(input, true)),
     ("Day 10 - Icy Expanse, Robot Instructions", ICY_EXPANSE_INPUT, |input| icy_expanse(input, false)),
     ("Day 10 - Icy Expanse, Robot Instructions (Broadcast)", ICY_EXPANSE_INPUT, |input| icy_expanse(input, true)),
+    ("Day 11 - Sprawling Warehouse, Location ID", WAREHOUSE_INPUT, |input| sprawling_warehouse(input, false)),
+    ("Day 11 - Sprawling Warehouse, Matching Locations", WAREHOUSE_INPUT, |input| sprawling_warehouse(input, true)),
 ];
 
 fn common_ids_product(input: &[u8], most: bool, k: usize) -> Result<Answer, Box<dyn Error>> {
@@ -513,6 +516,47 @@ fn icy_expanse(input: &[u8], broadcast: bool) -> Result<Answer, Box<dyn Error>> 
         product = Some(product.unwrap_or(1).checked_mul(sum).ok_or("product exceeds u128::MAX")?);
     }
     Ok(Answer::Num(product.ok_or("expected at least one region")?))
+}
+
+fn sprawling_warehouse(mut src: &[u8], reverse: bool) -> Result<Answer, Box<dyn Error>> {
+    let (mut acc, mut sign, mut ops) = (2026i64, 1i64, Vec::with_capacity(if reverse { src.len()/24 } else { 0 }));
+    let number = |s: &mut &[u8], skip: usize| {
+        let (neg, mut n) = (s[skip] == b'-', 0i64);
+        *s = &s[skip + neg as usize..];
+        while let [d @ b'0'..=b'9', rest @ ..] = *s { n = n*10 + (d-b'0') as i64; *s = rest; }
+        if neg { -n } else { n }
+    };
+    while !src.is_empty() { // Fold unconditional steps into acc + sign*t in reverse mode.
+        let (m, value) = if src[6] == b'a' { (1, acc + number(&mut src, 12)) }
+            else { let x = number(&mut src, 6); src = &src[6..]; (-1, x-acc) };
+        if src.starts_with(b" ") {
+            let lt = (src[8] == b'<') ^ (sign < 0);
+            let cut = sign*(number(&mut src, 10)-acc) + i64::from(!lt);
+            if reverse { ops.push((lt, cut, m, sign*(value-acc)+i64::from(m<0), 0, (0,0,0,0))); }
+            else if (0 < cut) == lt { acc = value; }
+        } else { acc = value; if reverse { sign *= m; } }
+        src = src.trim_ascii_start();
+    }
+    if !reverse { return Ok(if acc < 0 { Answer::Text(acc.to_string()) } else { Answer::Num(acc as u128) }); }
+    let target = sign*(2026-acc);
+    let mut bounds = (target, target+1, 0, 1);
+    // Prefix differences count matching IDs. Offset d joins the two branches at each cut.
+    for i in (0..ops.len()).rev() {
+        let ((lt, cut, m, b, ..), (lo, hi, l, r)) = (ops[i], bounds);
+        let prefix = |mut t: i64| {
+            let (mut n, mut s) = (0, 1);
+            for &(lt, cut, m, b, d, (lo, hi, l, r)) in &ops[i+1..] {
+                if t <= lo || t >= hi || hi-lo == r-l { return n+s*(l+t-lo).max(l).min(r); }
+                if (t < cut) == lt { n += s*d; s *= m; t = m*t+b; }
+            }
+            n + s*i64::from(t > target)
+        };
+        let d = prefix(cut) - m*prefix(m*cut+b);
+        let (u, v, p, q) = if m>0 { (lo-b, hi-b, l+d, r+d) } else { (b-hi, b-lo, d-r, d-l) };
+        bounds = if lt { (u.min(lo.max(cut)), hi.max(cut), p, r) } else { (lo.min(cut), v.max(hi.min(cut)), l, q) };
+        ops[i] = (lt, cut, m, b, d, bounds);
+    }
+    Ok(Answer::Num((bounds.3 - bounds.2) as u128))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
