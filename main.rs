@@ -23,6 +23,7 @@ const AIRFIELD_INPUT: &str = "input-day6.txt";
 const LAVA_INPUT: &str = "input-day7.txt";
 const WORD_PASS_INPUT: &str = "input-day8.txt";
 const PARLOR_INPUT: &str = "input-day9.txt";
+const ICY_EXPANSE_INPUT: &str = "input-day10.txt";
 const MOST_COMMON_COUNT: usize = 3;
 const LEAST_COMMON_COUNT: usize = 3;
 const MICROWAVE_PRESSES: usize = 3;
@@ -50,6 +51,8 @@ const OPTIONS: &[(&str, &str, Solver)] = &[
     ("Day 8 - Word Pass, Password (Offset)", WORD_PASS_INPUT, |input| word_pass(input, WORD_PASS_OFFSET)),
     ("Day 9 - Peaceful Parlor, Trace Print Time", PARLOR_INPUT, |input| parlor_traces(input, false)),
     ("Day 9 - Peaceful Parlor, Trace Print Time (Single Circuit)", PARLOR_INPUT, |input| parlor_traces(input, true)),
+    ("Day 10 - Icy Expanse, Robot Instructions", ICY_EXPANSE_INPUT, |input| icy_expanse(input, false)),
+    ("Day 10 - Icy Expanse, Robot Instructions (Broadcast)", ICY_EXPANSE_INPUT, |input| icy_expanse(input, true)),
 ];
 
 fn common_ids_product(input: &[u8], most: bool, k: usize) -> Result<Answer, Box<dyn Error>> {
@@ -439,6 +442,77 @@ fn parlor_traces(input: &[u8], single_circuit: bool) -> Result<Answer, Box<dyn E
     Ok(Answer::Num(edges[stride..end].chunks_exact(stride).enumerate().flat_map(|(r, row)| {
         row.iter().enumerate().map(move |(c, &t)| u128::from(COST[(t & 15) as usize]) * (1 + r as u128 + 1000 * c as u128))
     }).sum()))
+}
+
+fn icy_expanse(input: &[u8], broadcast: bool) -> Result<Answer, Box<dyn Error>> {
+    let (text, mut product) = (std::str::from_utf8(input)?.replace('\r', ""), None::<u128>);
+    for block in text.split("\n\n").map(|s| s.trim_matches('\n')).filter(|s| !s.trim().is_empty()) {
+        let (w, n) = (block.lines().next().unwrap().len() + 1, block.matches('@').count());
+        if block.lines().any(|r| r.len()+1 != w) { return Err("expected a rectangular region".into()); }
+        let (pad, neighbors) = (vec![b'#'; w+1], |u: usize| [u-w, u+1, u+w, u-1]);
+        let (grid, shared) = ([&pad[1..], block.as_bytes(), &pad].concat(), broadcast && n > 1);
+        if grid.iter().any(|b| !b"#.@S\n".contains(b)) { return Err("invalid icy expanse tile".into()); }
+        if n != block.matches('S').count() { return Err("robot cannot reach a shelter".into()); }
+        let (mut id, mut mazes, mut tree, mut sum) = (vec![usize::MAX; grid.len()], Vec::new(), true, 0u128);
+        'shelters: for root in block.match_indices('S').map(|(i,_)| i+w) {
+            if std::mem::replace(&mut id[root], 0) != usize::MAX { return Err("multiple shelters in a maze".into()); }
+            let (mut queue, mut start, mut k) = (Vec::with_capacity(128), None, 0);
+            queue.push((root, 0u32, 0, 0u8));
+            while let Some(&(cell, dist, parent, _)) = queue.get(k) {
+                if grid[cell] == b'@' { if !shared { sum += dist as u128; continue 'shelters; } start = Some(k); }
+                for (dir, v) in neighbors(cell).into_iter().enumerate().filter(|&(_,v)| !matches!(grid[v], b'#' | b'\n')) {
+                    if id[v] == usize::MAX { id[v] = queue.len(); queue.push((v, dist+1, k, dir as u8)); }
+                    else if id[v] != parent { tree = false; }
+                }
+                k += 1;
+            }
+            let start = start.ok_or("robot cannot reach a shelter")?;
+            let (mut index, mut nodes, mut moves) = (vec![0; queue.len()], Vec::new(), Vec::with_capacity(queue.len()));
+            for u in std::iter::successors(Some(start), |&u| (u != 0).then_some(queue[u].2)) { index[u] = 1; }
+            for (u, &(cell, dist, parent, dir)) in queue.iter().enumerate() {
+                if index[u] != 0 || queue.len() <= 128 { index[u] = nodes.len(); nodes.push((dist, index[parent], dir)); }
+                else { index[u] = index[parent]; }
+                moves.push(neighbors(cell).map(|v| if id[v] == usize::MAX { u } else { id[v] }));
+            }
+            mazes.push((start, moves, nodes, index));
+        }
+        if let Some(bits) = mazes.iter().map(|(_, moves, ..)| (moves.len()-1).ilog2() as usize + 1).max() {
+            if bits*n > usize::BITS as usize { return Err("region state too large".into()); }
+            let at = |s: usize, i: usize| (s >> (i*bits)) & ((1<<bits)-1);
+            let (start, mut pairs) = ((0..n).fold(0, |s,i| s | (mazes[i].0 << (i*bits))), Vec::new());
+            for i in (0..n).filter(|_| tree) { for j in 0..i {
+                let ((_, _, a, left), (_, _, b, right)) = (&mazes[i], &mazes[j]);
+                let mut table = vec![0u32; a.len()*b.len()];
+                for (u, &(du,p,x)) in a.iter().enumerate() {
+                    let (row, prev) = (u*b.len(), p*b.len());
+                    for (v, &(dv,q,y)) in b.iter().enumerate() {
+                        table[row+v] = if u == 0 || v == 0 { du+dv }
+                            else if x == y { 1+table[prev+q] } else { 1+table[prev+v].min(table[row+q]) };
+                    }
+                }
+                pairs.push(move |s| table[left[at(s,i)]*b.len()+right[at(s,j)]] as usize);
+            } }
+            pairs.sort_unstable_by_key(|h| Reverse(h(start)));
+            let mut dense = vec![0u32; if n == 2 && bits <= 11 { mazes[1].1.len() << bits } else { 0 }];
+            let (mut best, mut buckets, mut f) = (HashMap::with_capacity(4096), vec![vec![(0u32, start)]], 0);
+            sum = loop {
+                let Some((g, state)) = buckets.get_mut(f).ok_or("no broadcast solution")?.pop() else { f+=1; continue };
+                if state == 0 { break g.into(); }
+                for next in mazes.iter().enumerate().fold([0; 4], |moves, (i, (_, steps, ..))| {
+                    std::array::from_fn(|d| moves[d] | (steps[at(state,i)][d] << (i*bits)))
+                }) {
+                    let seen = dense.get_mut(next).unwrap_or_else(|| best.entry(next).or_default());
+                    if next == state || (*seen != 0 && *seen <= g+1) { continue; }
+                    *seen = g+1;
+                    let rank = (g+1) as usize + pairs.iter().take(16).map(|h| h(next)).max().unwrap_or(0);
+                    if rank >= buckets.len() { buckets.resize_with(rank+1, Vec::new); }
+                    buckets[rank].push((g+1, next));
+                }
+            };
+        }
+        product = Some(product.unwrap_or(1).checked_mul(sum).ok_or("product exceeds u128::MAX")?);
+    }
+    Ok(Answer::Num(product.ok_or("expected at least one region")?))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
