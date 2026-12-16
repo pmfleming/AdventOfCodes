@@ -25,6 +25,7 @@ const WORD_PASS_INPUT: &str = "input-day8.txt";
 const PARLOR_INPUT: &str = "input-day9.txt";
 const ICY_EXPANSE_INPUT: &str = "input-day10.txt";
 const WAREHOUSE_INPUT: &str = "input-day11.txt";
+const WORKSHOP_INPUT: &str = "input-day12.txt";
 const MOST_COMMON_COUNT: usize = 3;
 const LEAST_COMMON_COUNT: usize = 3;
 const MICROWAVE_PRESSES: usize = 3;
@@ -56,6 +57,7 @@ const OPTIONS: &[(&str, &str, Solver)] = &[
     ("Day 10 - Icy Expanse, Robot Instructions (Broadcast)", ICY_EXPANSE_INPUT, |input| icy_expanse(input, true)),
     ("Day 11 - Sprawling Warehouse, Location ID", WAREHOUSE_INPUT, |input| sprawling_warehouse(input, false)),
     ("Day 11 - Sprawling Warehouse, Matching Locations", WAREHOUSE_INPUT, |input| sprawling_warehouse(input, true)),
+    ("Day 12 - Unfathomable Workshop, Fewest Steps", WORKSHOP_INPUT, workshop),
 ];
 
 fn common_ids_product(input: &[u8], most: bool, k: usize) -> Result<Answer, Box<dyn Error>> {
@@ -557,6 +559,43 @@ fn sprawling_warehouse(mut src: &[u8], reverse: bool) -> Result<Answer, Box<dyn 
         ops[i] = (lt, cut, m, b, d, bounds);
     }
     Ok(Answer::Num((bounds.3 - bounds.2) as u128))
+}
+
+fn workshop(input: &[u8]) -> Result<Answer, Box<dyn Error>> {
+    let n = input[11..].iter().position(|&b| b == b'\n').unwrap();
+    let (w, size, h) = (n+1, n*(n+1), n/2);
+    let doors = [w+h, w*(h+1)+n-1, size+h, w*(h+1)]; // North, east, south, west
+    let (mut grid, mut path, mut stack) = (vec![0; size+2*w], vec![0; size], Vec::with_capacity(size));
+    let (mut cost, mut routes) = ([0u64; 128*16], Vec::new());
+    // Each connected door pair has one route. Measure floor paths first, then trace room templates.
+    for (floor, room) in [true,false].into_iter().flat_map(|f| input.chunks(2*size+14).map(move |r| (f,r))) {
+        let (id, at) = (16*room[6] as usize, 11 + usize::from(floor)*(size+1));
+        grid[w..w+size-1].copy_from_slice(&room[at..at+size-1]);
+        for start in 0..3 {
+            let mut left = if floor { 3-start } else { (start+1..4).filter(|d| cost[id+4*start+d] > 0).count() };
+            if left == 0 { continue; }
+            stack.push((doors[start], start, 0, 0));
+            while let Some((u, from, depth, key)) = stack.pop() {
+                path[depth] = key;
+                let base = 16*grid[u] as usize + 4*from;
+                for (d,v) in [u-w,u+1,u+w,u-1].into_iter().enumerate() {
+                    if d == from || (!floor && cost[base+d] == 0) { continue; }
+                    if grid[v] >= b'.' { stack.push((v,d^2,depth+1,base+d)); }
+                    else if d > start && u == doors[d] {
+                        let (a,b) = (id+4*start+d, id+4*d+start);
+                        if floor { cost[a] = (depth+1) as u64; cost[b] = cost[a]; }
+                        else { path[depth+1] = base+d; routes.push((a,b,path[1..=depth+1].to_vec())); }
+                        left -= 1; if left == 0 { stack.clear(); break; }
+                    }
+                }
+            }
+        }
+    }
+    for _ in 0..9 { // Initial T deployment and eight expansions, counting both endpoint tiles.
+        let prev = cost;
+        for &(a,b,ref route) in &routes { cost[a] = route.iter().map(|&i| prev[i]).sum(); cost[b] = cost[a]; }
+    }
+    Ok(Answer::Num((cost[16*b'T' as usize + 4*3+1]-1) as u128))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
